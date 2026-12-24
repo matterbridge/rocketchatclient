@@ -2139,7 +2139,7 @@ func (c *Client) handleStreamRoomMessage(ctx context.Context, fields *ddpFields,
 	var msg Message
 
 	err := json.Unmarshal(fields.Args[0], &msg)
-	if err != nil || msg.ID == "" {
+	if err != nil || msg.ID == "" || msg.RoomID == "" {
 		return
 	}
 

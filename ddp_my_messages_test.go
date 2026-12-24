@@ -11,36 +11,36 @@ import (
 	"time"
 )
 
-type recordingHandler struct {
-	mu      sync.Mutex
-	msgs    []*Message
-	edits   []*Message
-	members []*MemberEvent
+type myMessagesRecordingHandler struct {
+	mu       sync.Mutex
+	messages []*Message
+	edits    []*Message
+	members  []*MemberEvent
 }
 
-func (h *recordingHandler) Ready() {}
+func (h *myMessagesRecordingHandler) Ready() {}
 
-func (h *recordingHandler) OnMessage(msg *Message) {
+func (h *myMessagesRecordingHandler) OnMessage(msg *Message) {
 	h.mu.Lock()
-	h.msgs = append(h.msgs, msg)
+	h.messages = append(h.messages, msg)
 	h.mu.Unlock()
 }
 
-func (h *recordingHandler) OnEdit(msg *Message) {
+func (h *myMessagesRecordingHandler) OnEdit(msg *Message) {
 	h.mu.Lock()
 	h.edits = append(h.edits, msg)
 	h.mu.Unlock()
 }
 
-func (h *recordingHandler) OnDelete(_, _ string) {}
+func (h *myMessagesRecordingHandler) OnDelete(_, _ string) {}
 
-func (h *recordingHandler) OnReaction(_ *ReactionEvent) {}
+func (h *myMessagesRecordingHandler) OnReaction(_ *ReactionEvent) {}
 
-func (h *recordingHandler) OnRoomChange(_ *Room) {}
+func (h *myMessagesRecordingHandler) OnRoomChange(_ *Room) {}
 
-func (h *recordingHandler) OnPresence(_, _ string) {}
+func (h *myMessagesRecordingHandler) OnPresence(_, _ string) {}
 
-func (h *recordingHandler) OnMember(ev *MemberEvent) {
+func (h *myMessagesRecordingHandler) OnMember(ev *MemberEvent) {
 	h.mu.Lock()
 	h.members = append(h.members, ev)
 	h.mu.Unlock()
@@ -87,7 +87,7 @@ func mustMarshalRaw(t *testing.T, v any) json.RawMessage {
 }
 
 func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
-	h := &recordingHandler{}
+	h := &myMessagesRecordingHandler{}
 	c := newMyMessagesTestClient(t, h)
 
 	const (
@@ -105,7 +105,8 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		Open:   true,
 	})
 
-	// 1. Explicit roomParticipant: false on __my_messages__ must drop messages, edits, and system messages.
+	// 1. Explicit roomParticipant: false on __my_messages__ must drop messages, edits, and system messages,
+	// including when a stale subscription is still cached locally.
 	c.handleStreamRoomMessage(t.Context(), &ddpFields{
 		EventName: myMessagesEvent,
 		Args: []json.RawMessage{
@@ -119,6 +120,22 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 				"roomType":        "c",
 				"roomParticipant": false,
 				"roomName":        "Open-Source-AI-club",
+			}),
+		},
+	}, true)
+
+	c.handleStreamRoomMessage(t.Context(), &ddpFields{
+		EventName: myMessagesEvent,
+		Args: []json.RawMessage{
+			mustMarshalRaw(t, map[string]any{
+				"_id": "staleSubMsg123456",
+				"rid": joinedRoomID,
+				"msg": "left from another client before subscriptions-changed",
+				"u":   map[string]any{"_id": "uBob", "username": "bob"},
+			}),
+			mustMarshalRaw(t, map[string]any{
+				"roomType":        "c",
+				"roomParticipant": false,
 			}),
 		},
 	}, true)
@@ -156,7 +173,7 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		},
 	}, true)
 
-	// 2. Missing args[1] (or omitted roomParticipant) on __my_messages__ must drop unsubscribed rooms.
+	// 2. Missing, partial, null, or malformed args[1] on __my_messages__ must fall back to the subscription cache.
 	c.handleStreamRoomMessage(t.Context(), &ddpFields{
 		EventName: myMessagesEvent,
 		Args: []json.RawMessage{
@@ -184,19 +201,74 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		},
 	}, true)
 
-	if _, cached := c.CachedMessage("unjoinedMsg123456"); cached {
-		t.Fatal("unjoined message should not be cached")
+	for _, tc := range []struct {
+		id   string
+		meta json.RawMessage
+	}{
+		{id: "unjoinedNullMeta1", meta: json.RawMessage(`null`)},
+		{id: "unjoinedBadMeta12", meta: json.RawMessage(`{invalid`)},
+		{id: "unjoinedStrMeta12", meta: json.RawMessage(`{"roomParticipant":"yes"}`)},
+	} {
+		c.handleStreamRoomMessage(t.Context(), &ddpFields{
+			EventName: myMessagesEvent,
+			Args: []json.RawMessage{
+				mustMarshalRaw(t, map[string]any{
+					"_id": tc.id,
+					"rid": unjoinedRoomID,
+					"msg": "unsubscribed with malformed metadata",
+					"u":   map[string]any{"_id": "uBob", "username": "bob"},
+				}),
+				tc.meta,
+			},
+		}, true)
 	}
 
-	if _, cached := c.CachedMessage("unjoinedNoMeta123"); cached {
-		t.Fatal("unjoined message without metadata should not be cached")
+	// 3. Messages missing rid must be dropped even with roomParticipant: true or explicit eventName.
+	c.handleStreamRoomMessage(t.Context(), &ddpFields{
+		EventName: myMessagesEvent,
+		Args: []json.RawMessage{
+			mustMarshalRaw(t, map[string]any{
+				"_id": "emptyRIDMyMsg1234",
+				"msg": "missing room id with roomParticipant true",
+				"u":   map[string]any{"_id": "uBob", "username": "bob"},
+			}),
+			mustMarshalRaw(t, map[string]any{
+				"roomParticipant": true,
+			}),
+		},
+	}, true)
+
+	c.handleStreamRoomMessage(t.Context(), &ddpFields{
+		EventName: explicitRoomID,
+		Args: []json.RawMessage{
+			mustMarshalRaw(t, map[string]any{
+				"_id": "emptyRIDExplicit1",
+				"msg": "missing room id on explicit stream",
+				"u":   map[string]any{"_id": "uBob", "username": "bob"},
+			}),
+		},
+	}, true)
+
+	for _, droppedID := range []string{
+		"unjoinedMsg123456",
+		"staleSubMsg123456",
+		"unjoinedNoMeta123",
+		"unjoinedNullMeta1",
+		"unjoinedBadMeta12",
+		"unjoinedStrMeta12",
+		"emptyRIDMyMsg1234",
+		"emptyRIDExplicit1",
+	} {
+		if _, cached := c.CachedMessage(droppedID); cached {
+			t.Fatalf("dropped message %s should not be cached", droppedID)
+		}
 	}
 
 	if c.lastSync.Load() != 0 {
-		t.Fatalf("dropped unjoined messages must not advance lastSync, got %d", c.lastSync.Load())
+		t.Fatalf("dropped messages must not advance lastSync, got %d", c.lastSync.Load())
 	}
 
-	// 3. Subscribed room without args[1] must still be delivered.
+	// 4. Subscribed room without args[1] or with null/malformed args[1] must still be delivered.
 	c.handleStreamRoomMessage(t.Context(), &ddpFields{
 		EventName: myMessagesEvent,
 		Args: []json.RawMessage{
@@ -209,7 +281,29 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		},
 	}, true)
 
-	// 4. Explicit roomParticipant: true must be delivered even before subscriptions-changed arrives.
+	for _, tc := range []struct {
+		id   string
+		meta json.RawMessage
+	}{
+		{id: "joinedNullMeta123", meta: json.RawMessage(`null`)},
+		{id: "joinedBadMeta1234", meta: json.RawMessage(`{invalid`)},
+		{id: "joinedStrMeta1234", meta: json.RawMessage(`{"roomParticipant":"yes"}`)},
+	} {
+		c.handleStreamRoomMessage(t.Context(), &ddpFields{
+			EventName: myMessagesEvent,
+			Args: []json.RawMessage{
+				mustMarshalRaw(t, map[string]any{
+					"_id": tc.id,
+					"rid": joinedRoomID,
+					"msg": "joined room with malformed metadata",
+					"u":   map[string]any{"_id": "uAlice", "username": "alice"},
+				}),
+				tc.meta,
+			},
+		}, true)
+	}
+
+	// 5. Explicit roomParticipant: true must be delivered even before subscriptions-changed arrives.
 	c.handleStreamRoomMessage(t.Context(), &ddpFields{
 		EventName: myMessagesEvent,
 		Args: []json.RawMessage{
@@ -226,7 +320,7 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		},
 	}, true)
 
-	// 5. Explicit per-room stream-room-messages eventName bypasses __my_messages__ filtering.
+	// 6. Explicit per-room stream-room-messages eventName bypasses __my_messages__ filtering.
 	c.handleStreamRoomMessage(t.Context(), &ddpFields{
 		EventName: explicitRoomID,
 		Args: []json.RawMessage{
@@ -250,19 +344,26 @@ func TestHandleStreamRoomMessageFiltersUnjoinedRooms(t *testing.T) {
 		t.Fatalf("expected 0 member events from unjoined room, got %d", len(h.members))
 	}
 
-	gotIDs := make([]string, 0, len(h.msgs))
-	for _, m := range h.msgs {
+	gotIDs := make([]string, 0, len(h.messages))
+	for _, m := range h.messages {
 		gotIDs = append(gotIDs, m.ID)
 	}
 
-	wantIDs := []string{"joinedMsg12345678", "racedRoomMsg12345", "explicitRoomMsg12"}
+	wantIDs := []string{
+		"joinedMsg12345678",
+		"joinedNullMeta123",
+		"joinedBadMeta1234",
+		"joinedStrMeta1234",
+		"racedRoomMsg12345",
+		"explicitRoomMsg12",
+	}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("delivered messages = %v, want %v", gotIDs, wantIDs)
 	}
 }
 
 func TestHandleStreamRoomMessageDoesNotSubscribeUnjoinedRoom(t *testing.T) {
-	h := &recordingHandler{}
+	h := &myMessagesRecordingHandler{}
 	c := newMyMessagesTestClient(t, h)
 
 	conn := newDDPConn(nil)
@@ -296,6 +397,73 @@ func TestHandleStreamRoomMessageDoesNotSubscribeUnjoinedRoom(t *testing.T) {
 	}
 }
 
+func TestHandleStreamRoomMessageDeferredDuringReconnectSync(t *testing.T) {
+	h := &myMessagesRecordingHandler{}
+	c := newMyMessagesTestClient(t, h)
+
+	const (
+		keptRoomID    = "KEPT1234567890123"
+		removedRoomID = "REMOV123456789012"
+		joinedRoomID  = "NEWLY123456789012"
+	)
+
+	c.cache.upsertSubscription(&Subscription{RoomID: keptRoomID, Name: "kept", Type: RoomTypeChannel, Open: true})
+	c.cache.upsertSubscription(&Subscription{RoomID: removedRoomID, Name: "removed", Type: RoomTypeChannel, Open: true})
+
+	consumerReady := true
+	syncBuffering := false
+
+	var deferred []ddpEvent
+
+	c.handleLoopEvent(t.Context(), &ddpEvent{kind: ddpEventSyncStart}, &consumerReady, &syncBuffering, &deferred)
+
+	// Buffer __my_messages__ frames without roomParticipant while reconnect sync is in flight.
+	for _, tc := range []struct {
+		id     string
+		roomID string
+		text   string
+	}{
+		{id: "keptSyncMsg123456", roomID: keptRoomID, text: "still joined"},
+		{id: "removedSyncMsg123", roomID: removedRoomID, text: "left during disconnect"},
+		{id: "joinedSyncMsg1234", roomID: joinedRoomID, text: "joined during disconnect"},
+	} {
+		c.handleLoopEvent(t.Context(), &ddpEvent{
+			kind:       ddpEventChanged,
+			collection: streamRoomMessages,
+			fields: &ddpFields{
+				EventName: myMessagesEvent,
+				Args: []json.RawMessage{
+					mustMarshalRaw(t, map[string]any{
+						"_id": tc.id,
+						"rid": tc.roomID,
+						"msg": tc.text,
+						"u":   map[string]any{"_id": "uAlice", "username": "alice"},
+					}),
+				},
+			},
+		}, &consumerReady, &syncBuffering, &deferred)
+	}
+
+	// Simulate applyReconnectSubscriptions updating subscription state before ddpEventSyncEnd.
+	c.cache.removeSubscription(removedRoomID)
+	c.cache.upsertSubscription(&Subscription{RoomID: joinedRoomID, Name: "newly-joined", Type: RoomTypeChannel, Open: true})
+
+	c.handleLoopEvent(t.Context(), &ddpEvent{kind: ddpEventSyncEnd}, &consumerReady, &syncBuffering, &deferred)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	gotIDs := make([]string, 0, len(h.messages))
+	for _, m := range h.messages {
+		gotIDs = append(gotIDs, m.ID)
+	}
+
+	wantIDs := []string{"keptSyncMsg123456", "joinedSyncMsg1234"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("flushed deferred messages = %v, want %v", gotIDs, wantIDs)
+	}
+}
+
 func TestCreateDMSeedsSubscriptionCacheWithoutClobberingExisting(t *testing.T) {
 	const (
 		newDMID      = "NEWDM123456789012"
@@ -315,25 +483,26 @@ func TestCreateDMSeedsSubscriptionCacheWithoutClobberingExisting(t *testing.T) {
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
-		roomID := newDMID
+		room := map[string]any{
+			"_id":       newDMID,
+			"t":         "d",
+			"uids":      []string{"uMe", "uPeer"},
+			"usernames": []string{"me", req.Username},
+		}
 		if req.Username == "bob" {
-			roomID = existingDMID
+			room["_id"] = existingDMID
+			room["name"] = req.Username
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"success": true,
-			"room": map[string]any{
-				"_id":  roomID,
-				"t":    "d",
-				"name": req.Username,
-				"uids": []string{"uMe", "uPeer"},
-			},
+			"room":    room,
 		})
 	}))
 	t.Cleanup(srv.Close)
 
-	c := newMyMessagesTestClient(t, &recordingHandler{})
+	c := newMyMessagesTestClient(t, &myMessagesRecordingHandler{})
 	c.httpURL = srv.URL
 	c.httpClient = srv.Client()
 	c.authToken = "tok"
@@ -352,8 +521,13 @@ func TestCreateDMSeedsSubscriptionCacheWithoutClobberingExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !c.cache.hasSubscription(newDMID) {
+	newSub, ok := c.Subscription(newDMID)
+	if !ok {
 		t.Fatal("CreateDM should seed subscription cache for newly created DM")
+	}
+
+	if newSub.Name != "alice" {
+		t.Fatalf("seeded DM subscription Name = %q, want %q", newSub.Name, "alice")
 	}
 
 	_, err = c.CreateDM(t.Context(), "bob")

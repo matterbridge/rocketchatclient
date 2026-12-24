@@ -377,6 +377,25 @@ func (sc *stateCache) upsertSubscription(s *Subscription) bool {
 	return existed
 }
 
+func (sc *stateCache) seedSubscription(s *Subscription) {
+	if s == nil || s.RoomID == "" {
+		return
+	}
+
+	cp := cloneSubscription(s)
+
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+
+	if _, exists := sc.subsByRoomID[cp.RoomID]; exists {
+		return
+	}
+
+	sc.subsByRoomID[cp.RoomID] = cp
+	ensureRoomFromSubLocked(sc.roomsByID, cp)
+	delete(sc.invitations, cp.RoomID)
+}
+
 func ensureRoomFromSubLocked(rooms map[string]*Room, s *Subscription) {
 	if s == nil || s.RoomID == "" {
 		return
