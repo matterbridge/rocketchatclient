@@ -327,6 +327,16 @@ func (c *Client) CreateDM(ctx context.Context, username string) (*Room, error) {
 
 	c.cache.upsertRoom(resp.Room)
 
+	if !c.cache.hasSubscription(resp.Room.ID) {
+		c.cache.upsertSubscription(&Subscription{
+			RoomID: resp.Room.ID,
+			Name:   resp.Room.Name,
+			FName:  resp.Room.FName,
+			Type:   RoomTypeDirect,
+			Open:   true,
+		})
+	}
+
 	return cloneRoom(resp.Room), nil
 }
 
