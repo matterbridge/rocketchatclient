@@ -2,7 +2,6 @@ package rocketchatclient
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,47 +51,6 @@ func newAuditTestDDPClient(t *testing.T, srvURL string, eventBuf int) *Client {
 	return c
 }
 
-func serveAuditDDP(w http.ResponseWriter, r *http.Request, onWS func(*websocket.Conn)) {
-	upgrader := websocket.Upgrader{}
-
-	ws, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer ws.Close()
-
-	if onWS != nil {
-		onWS(ws)
-	}
-
-	for {
-		_, raw, readErr := ws.ReadMessage()
-		if readErr != nil {
-			return
-		}
-
-		var frame struct {
-			Msg string `json:"msg"`
-			ID  string `json:"id"`
-		}
-
-		if json.Unmarshal(raw, &frame) != nil {
-			continue
-		}
-
-		switch frame.Msg {
-		case "connect":
-			_ = ws.WriteJSON(map[string]any{"msg": "connected", "session": "s-audit"})
-		case "method":
-			_ = ws.WriteJSON(map[string]any{"msg": "result", "id": frame.ID, "result": map[string]any{"id": "uMe"}})
-		case "sub":
-			_ = ws.WriteJSON(map[string]any{"msg": "ready", "subs": []string{frame.ID}})
-		case "ping":
-			_ = ws.WriteJSON(map[string]any{"msg": "pong", "id": frame.ID})
-		}
-	}
-}
-
 func TestConnectOnceDropDuringReconnectSyncReturnsNotConnected(t *testing.T) {
 	var (
 		wsMu     sync.Mutex
@@ -101,7 +59,7 @@ func TestConnectOnceDropDuringReconnectSyncReturnsNotConnected(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/websocket" {
-			serveAuditDDP(w, r, func(ws *websocket.Conn) {
+			serveMockDDPForTest(w, r, func(ws *websocket.Conn) {
 				wsMu.Lock()
 				activeWS = ws
 				wsMu.Unlock()
@@ -170,7 +128,7 @@ func TestConnectOnceDropWhileEnqueuingReadyResetsState(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/websocket" {
-			serveAuditDDP(w, r, func(ws *websocket.Conn) {
+			serveMockDDPForTest(w, r, func(ws *websocket.Conn) {
 				select {
 				case wsCh <- ws:
 				default:
