@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,5 +112,48 @@ func TestAPILogTransportAPIStatsConcurrent(t *testing.T) {
 	got := c.APIStats()
 	if got.Calls != 100 || got.Errors != 0 || got.RateLimits != 0 {
 		t.Fatalf("unexpected concurrent APIStats: %+v", got)
+	}
+}
+
+func TestNewWiresAPIStatsAndSubMillisecondAccumulation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.URL.Path == "/api/v1/me" {
+			_, _ = io.WriteString(w, `{"_id":"u1","username":"alice","success":true}`)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c, err := New(t.Context(), Credentials{
+		Server: strings.TrimPrefix(srv.URL, "http://"),
+		Token:  "u1:tok1",
+		NoTLS:  true,
+	}, &recordingHandler{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Logout()
+
+	tr, ok := c.httpClient.Transport.(*apiLogTransport)
+	if !ok || tr.stats != &c.apiStats {
+		t.Fatalf("expected New to wire Client.apiStats onto httpClient.Transport, got %T", c.httpClient.Transport)
+	}
+
+	if got := c.APIStats(); got.Calls < 1 || got.Errors != 0 {
+		t.Fatalf("expected >=1 successful login call in APIStats, got %+v", got)
+	}
+
+	var counters apiStatsCounters
+	for range 5 {
+		counters.recordHTTP(400*time.Microsecond, &http.Response{StatusCode: http.StatusOK}, nil)
+	}
+
+	if got := counters.snapshot(); got.Calls != 5 || got.TotalMs != 2 {
+		t.Fatalf("sub-millisecond snapshot = %+v, want Calls=5 TotalMs=2", got)
 	}
 }
