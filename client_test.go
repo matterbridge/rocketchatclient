@@ -1634,3 +1634,51 @@ func TestPinAndUnpinUnseenAndSyncedMessages(t *testing.T) {
 		User:      UserRef{ID: "u1", Username: testUserAlice},
 	})
 }
+
+func TestPinAndUnpinSyncedPeerAndCombinedEdit(t *testing.T) {
+	h := &recordingHandler{}
+	c := newUnitClient(t, "https://chat.example.com", h)
+	since := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+
+	// 1. Peer message posted AND pinned during disconnect emits OnMessage followed by OnPin.
+	peerPinTS := Timestamp{Time: since.Add(25 * time.Second)}
+	c.processSyncedMessage(t.Context(), &Message{
+		ID:        "syncPeerPin123456",
+		RoomID:    testRoomID,
+		Text:      "peer posted and pinned offline",
+		Timestamp: Timestamp{Time: since.Add(10 * time.Second)},
+		UpdatedAt: Timestamp{Time: since.Add(30 * time.Second)},
+		Pinned:    true,
+		PinnedAt:  &peerPinTS,
+		PinnedBy:  &UserRef{ID: "u2", Username: testUserBob},
+		User:      UserRef{ID: "u1", Username: testUserAlice},
+	}, since)
+
+	// 2. Pre-disconnect old unseen message both edited AND pinned during disconnect emits OnEdit and OnPin.
+	editTS := Timestamp{Time: since.Add(40 * time.Second)}
+	pinTS := Timestamp{Time: since.Add(45 * time.Second)}
+	c.processSyncedMessage(t.Context(), &Message{
+		ID:        "syncOldEdPin12345",
+		RoomID:    testRoomID,
+		Text:      "edited and pinned offline",
+		Timestamp: Timestamp{Time: since.Add(-time.Hour)},
+		EditedAt:  &editTS,
+		Pinned:    true,
+		PinnedAt:  &pinTS,
+		UpdatedAt: Timestamp{Time: since.Add(50 * time.Second)},
+		User:      UserRef{ID: "u1", Username: testUserAlice},
+	}, since)
+
+	if len(h.messages) != 1 || h.messages[0].ID != "syncPeerPin123456" {
+		t.Fatalf("expected 1 OnMessage for syncPeerPin123456, got %+v", h.messages)
+	}
+
+	if len(h.edits) != 1 || h.edits[0].ID != "syncOldEdPin12345" {
+		t.Fatalf("expected 1 OnEdit for syncOldEdPin12345, got %+v", h.edits)
+	}
+
+	if len(h.pins) != 2 || h.pins[0].ID != "syncPeerPin123456" || !h.pins[0].Pinned ||
+		h.pins[1].ID != "syncOldEdPin12345" || !h.pins[1].Pinned {
+		t.Fatalf("expected 2 OnPin events for syncPeerPin123456 and syncOldEdPin12345, got %+v", h.pins)
+	}
+}

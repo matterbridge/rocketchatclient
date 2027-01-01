@@ -2635,8 +2635,6 @@ func (c *Client) deliverSyncedUnseenMessage(ctx context.Context, msg *Message, s
 		if !c.cache.consumeSent("send:" + msg.ID) {
 			c.prefetchThreadParent(ctx, msg.ThreadID)
 			c.handler.OnMessage(msg)
-
-			return
 		}
 
 		if msg.Pinned && msg.PinnedAt != nil && !msg.PinnedAt.Time.IsZero() && !msg.PinnedAt.Time.Before(since) {
