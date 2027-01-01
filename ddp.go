@@ -1018,7 +1018,7 @@ var authErrorSubstrings = []string{
 }
 
 func isAuthError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, ErrRoutineReconnect) {
 		return false
 	}
 
