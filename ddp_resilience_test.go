@@ -712,7 +712,11 @@ func newRoutineCloseDDPServer(t *testing.T, readySeen <-chan struct{}, reconnect
 
 		if n == 1 {
 			go func() {
-				<-readySeen
+				select {
+				case <-readySeen:
+				case <-r.Context().Done():
+					return
+				}
 
 				closeMsg := websocket.FormatCloseMessage(websocket.CloseGoingAway, "connection ttl expired")
 				_ = ws.WriteControl(websocket.CloseMessage, closeMsg, time.Now().Add(time.Second))
