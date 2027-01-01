@@ -634,3 +634,57 @@ func TestRunLoopFastRetryOnTransient1002(t *testing.T) {
 		t.Fatalf("expected 4 dial attempts (3x 1002 + 1 success), got %d", attempts.Load())
 	}
 }
+
+func TestWaitConnectionCloseRoutineReconnectClassification(t *testing.T) {
+	c := newBareResilienceClient("http://example.test", "ws://example.test/websocket")
+
+	for _, code := range []int{websocket.CloseGoingAway, websocket.CloseServiceRestart} {
+		conn := newDDPConn(nil)
+		conn.recordCloseErr(&websocket.CloseError{Code: code, Text: "edge drain"})
+		conn.close()
+
+		wasConnected, err := c.waitConnectionClose(t.Context(), conn)
+		if !wasConnected || !errors.Is(err, ErrRoutineReconnect) {
+			t.Fatalf("close code %d: expected ErrRoutineReconnect, got wasConnected=%v err=%v", code, wasConnected, err)
+		}
+
+		closeErr, ok := errors.AsType[*websocket.CloseError](err)
+		if !ok || closeErr.Code != code {
+			t.Fatalf("close code %d: expected wrapped *websocket.CloseError, got %v", code, err)
+		}
+	}
+
+	// Abnormal closes, keepalive timeouts, and suspend closes must not be tagged routine.
+	for _, tc := range []struct {
+		name          string
+		suspendClosed bool
+		closeErr      error
+	}{
+		{
+			name:     "abnormal closure",
+			closeErr: &websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"},
+		},
+		{
+			name:     "keepalive pong timeout",
+			closeErr: errKeepalivePongTimeout,
+		},
+		{
+			name:          "suspend close overrides going away",
+			suspendClosed: true,
+			closeErr:      &websocket.CloseError{Code: websocket.CloseGoingAway, Text: "going away"},
+		},
+	} {
+		conn := newDDPConn(nil)
+		if tc.suspendClosed {
+			conn.suspendClosed.Store(true)
+		}
+
+		conn.recordCloseErr(tc.closeErr)
+		conn.close()
+
+		_, err := c.waitConnectionClose(t.Context(), conn)
+		if errors.Is(err, ErrRoutineReconnect) {
+			t.Fatalf("%s: expected non-routine error, got %v", tc.name, err)
+		}
+	}
+}
