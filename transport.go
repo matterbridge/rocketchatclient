@@ -85,15 +85,28 @@ func (t *apiLogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rawDuration := time.Since(start)
 	t.stats.recordHTTP(rawDuration, resp, err)
 
-	duration := rawDuration.Round(time.Millisecond)
 	if err != nil {
-		t.logger.Warnf("%s %s: %s (%s)", req.Method, req.URL.Path, redactErrValue(redactLevelFromAtomic(t.redactLogs), err), duration)
+		if entryEnabled(t.logger, logrus.WarnLevel) {
+			var path string
+			if req != nil && req.URL != nil {
+				path = req.URL.Path
+			}
+
+			t.logger.Warnf("%s %s: %s (%s)", req.Method, path, redactErrValue(redactLevelFromAtomic(t.redactLogs), err), rawDuration.Round(time.Millisecond))
+		}
 
 		return resp, err
 	}
 
 	// Only log the path, never query parameters which may carry identifiers or tokens.
-	t.logger.Warnf("%s %s: %d (%s)", req.Method, req.URL.Path, resp.StatusCode, duration)
+	if entryEnabled(t.logger, logrus.WarnLevel) {
+		var path string
+		if req != nil && req.URL != nil {
+			path = req.URL.Path
+		}
+
+		t.logger.Warnf("%s %s: %d (%s)", req.Method, path, resp.StatusCode, rawDuration.Round(time.Millisecond))
+	}
 
 	return resp, nil
 }

@@ -704,7 +704,9 @@ func (c *Client) readLoop(ctx context.Context, conn *ddpConn) {
 
 		err = json.Unmarshal(data, &env)
 		if err != nil {
-			c.logger.Debugf("ddp unmarshal: %s", c.redactErr(err))
+			if c.debugEnabled() {
+				c.logger.Debugf("ddp unmarshal: %s", c.redactErr(err))
+			}
 
 			continue
 		}
@@ -1424,7 +1426,9 @@ func (c *Client) syncOpenRoomsMessages(ctx context.Context, conn *ddpConn, since
 
 		syncResp, err := c.SyncMessages(ctx, sub.RoomID, since)
 		if err != nil {
-			c.logger.Debugf("reconnect chat.syncMessages %s: %s", sub.RoomID, c.redactErr(err))
+			if c.debugEnabled() {
+				c.logger.Debugf("reconnect chat.syncMessages %s: %s", sub.RoomID, c.redactErr(err))
+			}
 
 			continue
 		}
@@ -2100,7 +2104,7 @@ func (c *Client) subscribeInitialRooms(ctx context.Context) {
 				}
 
 				err := c.SubscribeRoom(ctx, roomID)
-				if err != nil {
+				if err != nil && c.debugEnabled() {
 					c.logger.Debugf("subscribe deleteMessage for room %s: %s", roomID, c.redactErr(err))
 				}
 			}
@@ -2913,7 +2917,7 @@ func (c *Client) prefetchThreadParent(ctx context.Context, threadID string) {
 	defer cancel()
 
 	_, err := c.GetMessage(fetchCtx, threadID)
-	if err != nil {
+	if err != nil && c.debugEnabled() {
 		c.logger.Debugf("prefetch thread parent %s: %s", threadID, c.redactErr(err))
 	}
 }

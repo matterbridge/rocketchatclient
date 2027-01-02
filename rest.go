@@ -1252,7 +1252,9 @@ func (c *Client) fetchRoomRoles(ctx context.Context, roomID, roomType string) {
 
 	err = c.doJSON(ctx, http.MethodGet, endpoint, query, nil, &resp, true)
 	if err != nil {
-		c.logger.Debugf("%s for %s: %s", endpoint, roomID, c.redactErr(err))
+		if c.debugEnabled() {
+			c.logger.Debugf("%s for %s: %s", endpoint, roomID, c.redactErr(err))
+		}
 
 		return
 	}
